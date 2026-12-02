@@ -79,7 +79,9 @@
 
     @php
         $cantidadFacturasBD = isset($pagosFacturas) ? $pagosFacturas->count() : 0;
-        $sumaFacturasBD = isset($pagosFacturas) ? (float) $pagosFacturas->sum('monto_factura') : 0;
+        $sumaFacturasBD = isset($pagosFacturas)
+            ? (float) $pagosFacturas->filter(function ($pf) { return !(bool) $pf->factura_anulada; })->sum('monto_factura')
+            : 0;
         $montoOrdenInicial = isset($orden->monto) ? (float) str_replace('.', '', (string) $orden->monto) : 0;
         $diferenciaPorPagarInicial = $montoOrdenInicial - $sumaFacturasBD;
     @endphp
@@ -381,12 +383,21 @@
                                                             <th>N° Factura</th>
                                                             <th>Fecha Factura</th>
                                                             <th class="text-right">Monto Factura</th>
+                                                            <th class="text-center">Factura Anulada (SI/NO)</th>
+                                                            <th class="text-center">Estado Finanzas</th>
                                                             <th class="text-center" style="width: 110px;">Acciones</th>
                                                         </tr>
                                                     </thead>
                                                     <tbody id="tbodyFacturasRegistradasBD">
                                                         @if (isset($pagosFacturas))
                                                             @foreach ($pagosFacturas as $pf)
+                                                                @php
+                                                                    $estFin = $pf->estado_finanzas ?: 'PENDIENTE DE REVISION';
+                                                                    $badgeClass = 'badge-warning';
+                                                                    if ($estFin === 'REVISADO SIN OBSERVACIONES') $badgeClass = 'badge-primary';
+                                                                    elseif ($estFin === 'DEVUELTO ANTECEDENTES') $badgeClass = 'badge-danger';
+                                                                    elseif ($estFin === 'PAGADO') $badgeClass = 'badge-success';
+                                                                @endphp
                                                                 <tr data-id-pago="{{ $pf->id_pago }}"
                                                                     data-numero-oficio="{{ $pf->numero_oficio }}"
                                                                     data-fecha-oficio="{{ $pf->fecha_oficio ? \Carbon\Carbon::parse($pf->fecha_oficio)->format('Y-m-d') : '' }}"
@@ -395,20 +406,35 @@
                                                                     data-razon-social="{{ $pf->razon_social }}"
                                                                     data-numero-factura="{{ $pf->numero_factura }}"
                                                                     data-fecha-factura="{{ $pf->fecha_factura ? \Carbon\Carbon::parse($pf->fecha_factura)->format('Y-m-d') : '' }}"
-                                                                    data-monto-factura="{{ (int) $pf->monto_factura }}">
+                                                                    data-monto-factura="{{ (int) $pf->monto_factura }}"
+                                                                    data-factura-anulada="{{ $pf->factura_anulada ? '1' : '0' }}">
                                                                     <td>{{ $pf->id_pago }}</td>
                                                                     <td class="celda-oficio">{{ $pf->numero_oficio }}</td>
                                                                     <td class="celda-rut">{{ $pf->rut_proveedor }}</td>
                                                                     <td class="celda-factura">{{ $pf->numero_factura }}</td>
                                                                     <td class="celda-fecha">{{ $pf->fecha_factura ? \Carbon\Carbon::parse($pf->fecha_factura)->format('d-m-Y') : '' }}</td>
                                                                     <td class="text-right celda-monto">$ {{ number_format((float) $pf->monto_factura, 0, ',', '.') }}</td>
+                                                                    <td class="text-center celda-factura-anulada">
+                                                                        @if ($pf->factura_anulada)
+                                                                            <span class="badge badge-danger" style="font-size: 11px;">SI</span>
+                                                                        @else
+                                                                            <span class="badge badge-secondary" style="font-size: 11px;">NO</span>
+                                                                        @endif
+                                                                    </td>
+                                                                    <td class="text-center celda-estado-finanzas">
+                                                                        <span class="badge {{ $badgeClass }}" style="font-size: 11px;">{{ $pf->estado_finanzas_label }}</span>
+                                                                        @if ($estFin === 'DEVUELTO ANTECEDENTES' && !empty($pf->motivo_devolucion))
+                                                                            <div class="text-danger small mt-1" style="line-height: 1.15;">
+                                                                                <strong>Motivo:</strong> {{ $pf->motivo_devolucion }}
+                                                                            </div>
+                                                                        @endif
+                                                                    </td>
                                                                     <td class="text-center">
-                                                                        <button type="button" class="btn btn-xs btn-warning btn-editar-factura-bd mr-1" title="Modificar factura">
-                                                                            <i class="bi bi-pencil-square"></i>
-                                                                        </button>
-                                                                        <button type="button" class="btn btn-xs btn-danger btn-eliminar-factura-bd" title="Eliminar factura">
-                                                                            <i class="bi bi-trash"></i>
-                                                                        </button>
+                                                                        @if ($estFin === 'DEVUELTO ANTECEDENTES')
+                                                                            <button type="button" class="btn btn-xs btn-warning btn-editar-factura-bd" title="Modificar / Subsanar factura">
+                                                                                <i class="bi bi-pencil-square"></i>
+                                                                            </button>
+                                                                        @endif
                                                                     </td>
                                                                 </tr>
                                                             @endforeach
@@ -565,6 +591,13 @@
 
             function obtenerSumaOtrasFacturas() {
                 if (idPagoEnEdicion) {
+                    var trEd = tbodyFacturasRegistradasBD
+                        ? tbodyFacturasRegistradasBD.querySelector('tr[data-id-pago="' + idPagoEnEdicion + '"]')
+                        : null;
+                    var estabaAnulada = trEd && trEd.getAttribute('data-factura-anulada') === '1';
+                    if (estabaAnulada) {
+                        return sumaFacturasPagadas;
+                    }
                     return Math.max(0, sumaFacturasPagadas - (Number(montoOriginalEnEdicion) || 0));
                 }
                 return sumaFacturasPagadas;
@@ -1025,11 +1058,21 @@
                                 var cFact = trEditada.querySelector('.celda-factura');
                                 var cFecha = trEditada.querySelector('.celda-fecha');
                                 var cMonto = trEditada.querySelector('.celda-monto');
+                                var cEstFin = trEditada.querySelector('.celda-estado-finanzas');
                                 if (cOficio) cOficio.textContent = data.factura.numero_oficio;
                                 if (cRut) cRut.textContent = data.factura.rut_proveedor;
                                 if (cFact) cFact.textContent = data.factura.numero_factura;
                                 if (cFecha) cFecha.textContent = data.factura.fecha_factura;
                                 if (cMonto) cMonto.textContent = '$ ' + data.factura.monto_factura;
+                                if (cEstFin) {
+                                    var estLabel = data.factura.estado_label || 'Pendiente de revisión';
+                                    cEstFin.innerHTML = '<span class="badge badge-warning" style="font-size: 11px;">' + estLabel + '</span>';
+                                }
+                                // Acciones solo visibles cuando el estado es DEVUELTO ANTECEDENTES
+                                if ((data.factura.estado_finanzas || '') !== 'DEVUELTO ANTECEDENTES') {
+                                    var cAcc = trEditada.lastElementChild;
+                                    if (cAcc) cAcc.innerHTML = '';
+                                }
                             }
 
                             salirModoEdicionFactura();
@@ -1053,6 +1096,7 @@
                             tr.setAttribute('data-numero-factura', data.factura.numero_factura);
                             tr.setAttribute('data-fecha-factura', data.factura.fecha_factura_ymd || '');
                             tr.setAttribute('data-monto-factura', data.factura.monto_raw || 0);
+                            tr.setAttribute('data-factura-anulada', data.factura.factura_anulada ? '1' : '0');
 
                             tr.innerHTML =
                                 '<td>' + data.factura.id_pago + '</td>' +
@@ -1061,14 +1105,13 @@
                                 '<td class="celda-factura">' + data.factura.numero_factura + '</td>' +
                                 '<td class="celda-fecha">' + data.factura.fecha_factura + '</td>' +
                                 '<td class="text-right celda-monto">$ ' + data.factura.monto_factura + '</td>' +
-                                '<td class="text-center">' +
-                                    '<button type="button" class="btn btn-xs btn-warning btn-editar-factura-bd mr-1" title="Modificar factura">' +
-                                        '<i class="bi bi-pencil-square"></i>' +
-                                    '</button>' +
-                                    '<button type="button" class="btn btn-xs btn-danger btn-eliminar-factura-bd" title="Eliminar factura">' +
-                                        '<i class="bi bi-trash"></i>' +
-                                    '</button>' +
-                                '</td>';
+                                '<td class="text-center celda-factura-anulada">' +
+                                    (data.factura.factura_anulada
+                                        ? '<span class="badge badge-danger" style="font-size: 11px;">SI</span>'
+                                        : '<span class="badge badge-secondary" style="font-size: 11px;">NO</span>') +
+                                '</td>' +
+                                '<td class="text-center celda-estado-finanzas"><span class="badge badge-warning" style="font-size: 11px;">Pendiente de revisión</span></td>' +
+                                '<td class="text-center"></td>';
                             tbodyFacturasRegistradasBD.appendChild(tr);
                         }
 

@@ -3,9 +3,11 @@
 namespace App\Http\Controllers;
 
 use App\Models\Bitacora;
+use App\Models\Departamento;
 use App\Models\Modalidad;
 use App\Models\Pac;
 use App\Models\PagoFactura;
+use App\Models\SeguimientoFactura;
 use App\Models\Tipocompra;
 use Illuminate\Http\Request;
 use App\Models\EstadoCompra;
@@ -56,6 +58,22 @@ class OrdenController extends Controller
                     ->onDelete('cascade');
             });
         }
+
+        PagoFacturaController::asegurarEstructuraFinanzas();
+    }
+
+    /**
+     * Suma únicamente los montos de facturas vigentes (excluyendo las marcadas como factura_anulada = true).
+     */
+    private function sumarFacturasVigentes(Orden $orden, ?int $excluirIdPago = null): float
+    {
+        $query = $orden->pagoFacturas()->where(function ($q) {
+            $q->where('factura_anulada', false)->orWhereNull('factura_anulada');
+        });
+        if ($excluirIdPago !== null) {
+            $query->where('id_pago', '!=', $excluirIdPago);
+        }
+        return (float) $query->sum('monto_factura');
     }
 
     /**
@@ -200,9 +218,11 @@ class OrdenController extends Controller
         }
 
         $this->asegurarTablaPagoFacturas();
+        $userId = auth()->id();
+        $ahora  = Carbon::now();
 
         foreach ($facturas as $factura) {
-            PagoFactura::create([
+            $nueva = PagoFactura::create([
                 'id_proyecto'       => $orden->id_proyecto,
                 'id_licitacion'     => $orden->id_licitacion,
                 'id_orden_compra'   => $orden->id,
@@ -214,6 +234,19 @@ class OrdenController extends Controller
                 'numero_factura'    => $factura['numero_factura'],
                 'fecha_factura'     => $factura['fecha_factura'],
                 'monto_factura'     => $factura['monto_factura'],
+                'usuario_registro'  => $userId,
+                'estado_finanzas'   => PagoFactura::ESTADO_PENDIENTE,
+            ]);
+
+            SeguimientoFactura::create([
+                'factura_pago_id'  => $nueva->id_pago,
+                'orden_id'         => $orden->id,
+                'estado_anterior'  => null,
+                'estado_nuevo'     => PagoFactura::ESTADO_PENDIENTE,
+                'motivo'           => null,
+                'observaciones'    => 'Registro inicial de factura remitida a Finanzas L.8.',
+                'fecha_movimiento' => $ahora,
+                'usuario_id'       => $userId,
             ]);
         }
     }
@@ -262,19 +295,20 @@ class OrdenController extends Controller
         }
 
         $montoOrdenTotal = (float) str_replace(['.', ','], ['', '.'], (string) ($request->input('monto_oc') ?? $orden->monto));
-        $sumaYaRegistrada = (float) $orden->pagoFacturas()->sum('monto_factura');
+        $sumaYaRegistrada = $this->sumarFacturasVigentes($orden);
         $saldoDisponible = max(0, $montoOrdenTotal - $sumaYaRegistrada);
 
         if ((float) $montoFactura > $montoOrdenTotal || ($sumaYaRegistrada + (float) $montoFactura) > $montoOrdenTotal) {
             return response()->json([
                 'ok'      => false,
-                'message' => 'El monto ingresado ($ ' . number_format((float) $montoFactura, 0, ',', '.') . ') más las facturas ya pagadas ($ ' . number_format($sumaYaRegistrada, 0, ',', '.') . ') supera el Monto de la Orden de Compra ($ ' . number_format($montoOrdenTotal, 0, ',', '.') . '). Saldo disponible por pagar: $ ' . number_format($saldoDisponible, 0, ',', '.') . '.',
+                'message' => 'El monto ingresado ($ ' . number_format((float) $montoFactura, 0, ',', '.') . ') supera la Diferencia por Pagar disponible ($ ' . number_format($saldoDisponible, 0, ',', '.') . '). Monto O/C: $ ' . number_format($montoOrdenTotal, 0, ',', '.') . ', Facturas vigentes: $ ' . number_format($sumaYaRegistrada, 0, ',', '.') . '.',
             ], 422);
         }
 
         $nuevaFactura = DB::transaction(function () use (
             $orden,
             $request,
+            $user,
             $numeroOficio,
             $fechaOficio,
             $tipoDocumentoId,
@@ -289,7 +323,7 @@ class OrdenController extends Controller
                 $orden->save();
             }
 
-            return PagoFactura::create([
+            $creada = PagoFactura::create([
                 'id_proyecto'       => $orden->id_proyecto,
                 'id_licitacion'     => $orden->id_licitacion,
                 'id_orden_compra'   => $orden->id,
@@ -301,7 +335,22 @@ class OrdenController extends Controller
                 'numero_factura'    => $numeroFactura,
                 'fecha_factura'     => $fechaFactura,
                 'monto_factura'     => $montoFactura,
+                'usuario_registro'  => $user->id,
+                'estado_finanzas'   => PagoFactura::ESTADO_PENDIENTE,
             ]);
+
+            SeguimientoFactura::create([
+                'factura_pago_id'  => $creada->id_pago,
+                'orden_id'         => $orden->id,
+                'estado_anterior'  => null,
+                'estado_nuevo'     => PagoFactura::ESTADO_PENDIENTE,
+                'motivo'           => null,
+                'observaciones'    => 'Registro inicial de factura remitida a Finanzas L.8.',
+                'fecha_movimiento' => Carbon::now(),
+                'usuario_id'       => $user->id,
+            ]);
+
+            return $creada;
         });
 
         return response()->json([
@@ -318,14 +367,20 @@ class OrdenController extends Controller
                 'fecha_factura_ymd' => Carbon::parse($nuevaFactura->fecha_factura)->format('Y-m-d'),
                 'monto_factura'     => number_format((float) $nuevaFactura->monto_factura, 0, ',', '.'),
                 'monto_raw'         => (float) $nuevaFactura->monto_factura,
+                'estado_finanzas'   => $nuevaFactura->estado_finanzas ?: PagoFactura::ESTADO_PENDIENTE,
+                'estado_label'      => $nuevaFactura->estado_finanzas_label,
+                'motivo_devolucion' => $nuevaFactura->motivo_devolucion ?: '',
+                'factura_anulada'   => (bool) $nuevaFactura->factura_anulada,
             ],
             'total_facturas' => $orden->pagoFacturas()->count(),
-            'suma_facturas'  => (float) $orden->pagoFacturas()->sum('monto_factura'),
+            'suma_facturas'  => $this->sumarFacturasVigentes($orden),
         ]);
     }
 
     /**
      * Modifica vía AJAX una factura ya registrada en la tabla pago_facturas sin salir del modal.
+     * Si la factura se encontraba en estado DEVUELTO ANTECEDENTES, al subsanarse y guardarse
+     * regresa automáticamente al estado PENDIENTE DE REVISION conservando todo su historial.
      */
     public function actualizarFacturaAjax(Request $request, $id_pago)
     {
@@ -339,6 +394,20 @@ class OrdenController extends Controller
 
         if (!$isAdmin && $pacOwner && (int) $pacOwner->departamento_id !== (int) $user->departamento_id) {
             return response()->json(['ok' => false, 'message' => 'No tienes permiso para modificar esta factura.'], 403);
+        }
+
+        if (($pagoFactura->estado_finanzas ?: PagoFactura::ESTADO_PENDIENTE) !== PagoFactura::ESTADO_DEVUELTO) {
+            return response()->json([
+                'ok'      => false,
+                'message' => 'Solo se pueden modificar facturas en estado DEVUELTO ANTECEDENTES por el Departamento de Finanzas.',
+            ], 422);
+        }
+
+        if ((bool) $pagoFactura->factura_anulada) {
+            return response()->json([
+                'ok'      => false,
+                'message' => 'Esta factura está marcada como ANULADA. Debe registrar una nueva factura de reemplazo sin modificar el registro anulado.',
+            ], 422);
         }
 
         $numeroOficio    = strtoupper(trim((string) $request->input('numero_oficio')));
@@ -368,7 +437,7 @@ class OrdenController extends Controller
         }
 
         $montoOrdenTotal = (float) str_replace(['.', ','], ['', '.'], (string) ($request->input('monto_oc') ?? $orden->monto));
-        $sumaOtrasFacturas = (float) $orden->pagoFacturas()->where('id_pago', '!=', $pagoFactura->id_pago)->sum('monto_factura');
+        $sumaOtrasFacturas = $this->sumarFacturasVigentes($orden, (int) $pagoFactura->id_pago);
         $saldoDisponible = max(0, $montoOrdenTotal - $sumaOtrasFacturas);
 
         if ((float) $montoFactura > $montoOrdenTotal || ($sumaOtrasFacturas + (float) $montoFactura) > $montoOrdenTotal) {
@@ -378,16 +447,65 @@ class OrdenController extends Controller
             ], 422);
         }
 
-        $pagoFactura->update([
-            'numero_oficio'     => $numeroOficio,
-            'fecha_oficio'      => $fechaOficio,
-            'tipo_documento_id' => $tipoDocumentoId,
-            'rut_proveedor'     => $rutProveedor,
-            'razon_social'      => $razonSocial,
-            'numero_factura'    => $numeroFactura,
-            'fecha_factura'     => $fechaFactura,
-            'monto_factura'     => $montoFactura,
-        ]);
+        try {
+            DB::transaction(function () use (
+                $pagoFactura,
+                $user,
+                $numeroOficio,
+                $fechaOficio,
+                $tipoDocumentoId,
+                $rutProveedor,
+                $razonSocial,
+                $numeroFactura,
+                $fechaFactura,
+                $montoFactura
+            ) {
+                $bloqueada = PagoFactura::where('id_pago', $pagoFactura->id_pago)->lockForUpdate()->firstOrFail();
+                $estadoActual = $bloqueada->estado_finanzas ?: PagoFactura::ESTADO_PENDIENTE;
+                if ($estadoActual !== PagoFactura::ESTADO_DEVUELTO || (bool) $bloqueada->factura_anulada) {
+                    throw new \RuntimeException('La factura ya fue gestionada o se encuentra anulada.');
+                }
+
+                $ahora = Carbon::now();
+                $bloqueada->update([
+                    'numero_oficio'          => $numeroOficio,
+                    'fecha_oficio'           => $fechaOficio,
+                    'tipo_documento_id'      => $tipoDocumentoId,
+                    'rut_proveedor'          => $rutProveedor,
+                    'razon_social'           => $razonSocial,
+                    'numero_factura'         => $numeroFactura,
+                    'fecha_factura'          => $fechaFactura,
+                    'monto_factura'          => $montoFactura,
+                    'estado_finanzas'        => PagoFactura::ESTADO_PENDIENTE,
+                    'fecha_ultima_gestion'   => $ahora,
+                    'usuario_ultima_gestion' => $user->id,
+                ]);
+
+                SeguimientoFactura::create([
+                    'factura_pago_id'  => $bloqueada->id_pago,
+                    'orden_id'         => $bloqueada->id_orden_compra,
+                    'estado_anterior'  => $estadoActual,
+                    'estado_nuevo'     => PagoFactura::ESTADO_PENDIENTE,
+                    'motivo'           => $bloqueada->motivo_devolucion,
+                    'observaciones'    => 'Antecedentes subsanados y reingresados a Finanzas L.8 por departamento de origen.',
+                    'fecha_movimiento' => $ahora,
+                    'usuario_id'       => $user->id,
+                ]);
+
+                Bitacora::create([
+                    'user_id'     => $user->id,
+                    'modulo'      => 'Facturas Devueltas',
+                    'accion'      => 'SUBSANAR FACTURA DEVUELTA',
+                    'descripcion' => "Factura N° {$bloqueada->numero_factura} (ID Pago {$bloqueada->id_pago}, Oficio {$bloqueada->numero_oficio}) corregida y reenviada a Pendiente de Revisión.",
+                    'ip'          => request()->ip(),
+                    'user_agent'  => request()->userAgent(),
+                ]);
+            });
+        } catch (\RuntimeException $e) {
+            return response()->json(['ok' => false, 'message' => $e->getMessage()], 422);
+        }
+
+        $pagoFactura->refresh();
 
         return response()->json([
             'ok'      => true,
@@ -403,9 +521,13 @@ class OrdenController extends Controller
                 'fecha_factura_ymd' => Carbon::parse($pagoFactura->fecha_factura)->format('Y-m-d'),
                 'monto_factura'     => number_format((float) $pagoFactura->monto_factura, 0, ',', '.'),
                 'monto_raw'         => (float) $pagoFactura->monto_factura,
+                'estado_finanzas'   => $pagoFactura->estado_finanzas ?: PagoFactura::ESTADO_PENDIENTE,
+                'estado_label'      => $pagoFactura->estado_finanzas_label,
+                'motivo_devolucion' => $pagoFactura->motivo_devolucion ?: '',
+                'factura_anulada'   => (bool) $pagoFactura->factura_anulada,
             ],
             'total_facturas' => $orden->pagoFacturas()->count(),
-            'suma_facturas'  => (float) $orden->pagoFacturas()->sum('monto_factura'),
+            'suma_facturas'  => $this->sumarFacturasVigentes($orden),
         ]);
     }
 
@@ -426,13 +548,24 @@ class OrdenController extends Controller
             return response()->json(['ok' => false, 'message' => 'No tienes permiso para eliminar esta factura.'], 403);
         }
 
+        // Regla 15: No eliminar físicamente antecedentes financieros ni facturas ya gestionadas en Finanzas
+        if (
+            in_array($pagoFactura->estado_finanzas, [PagoFactura::ESTADO_PAGADO, PagoFactura::ESTADO_DEVUELTO, PagoFactura::ESTADO_REVISADO], true) ||
+            $pagoFactura->pagoFinanza()->exists()
+        ) {
+            return response()->json([
+                'ok'      => false,
+                'message' => 'No se puede eliminar físicamente una factura que ya cuenta con gestión o movimientos en el Departamento de Finanzas.',
+            ], 422);
+        }
+
         $pagoFactura->delete();
 
         return response()->json([
             'ok'             => true,
             'id_pago'        => (int) $id_pago,
             'total_facturas' => $orden->pagoFacturas()->count(),
-            'suma_facturas'  => (float) $orden->pagoFacturas()->sum('monto_factura'),
+            'suma_facturas'  => $this->sumarFacturasVigentes($orden),
         ]);
     }
 
@@ -661,5 +794,399 @@ class OrdenController extends Controller
         $orden->delete();
 
         return redirect()->route('ordenes.index')->with('mensaje', 'Se elimino el registro correctamente');
+    }
+
+    /**
+     * Módulo de Gestión de Facturas Devueltas por Finanzas (pendientes de subsanación / reemplazo).
+     */
+    public function facturasDevueltas(Request $request)
+    {
+        $this->asegurarTablaPagoFacturas();
+
+        $user    = auth()->user();
+        $deptoId = $user->departamento_id;
+        $esGlobal = $user->hasAnyRole(['ADMINISTRADOR', 'JEFE FINANZAS', 'OFICINA PROCESOS Y RIESGOS']) || (int) $deptoId === 7;
+
+        $query = PagoFactura::with([
+            'pac.departamento',
+            'orden',
+            'seguimientos.usuario',
+            'facturasReemplazo',
+        ])
+            ->where('estado_finanzas', PagoFactura::ESTADO_DEVUELTO)
+            ->whereDoesntHave('facturasReemplazo');
+
+        if (!$esGlobal) {
+            $query->whereHas('pac', function ($q) use ($deptoId) {
+                $q->where('departamento_id', $deptoId);
+            });
+        } elseif ($request->filled('departamento_id')) {
+            $depFiltro = (int) $request->input('departamento_id');
+            $query->whereHas('pac', function ($q) use ($depFiltro) {
+                $q->where('departamento_id', $depFiltro);
+            });
+        }
+
+        if ($request->filled('numero_oficio')) {
+            $of = strtoupper(trim((string) $request->input('numero_oficio')));
+            $query->whereRaw("UPPER(COALESCE(numero_oficio, '')) LIKE ?", ["%{$of}%"]);
+        }
+
+        if ($request->filled('orden_compra')) {
+            $oc = strtoupper(trim((string) $request->input('orden_compra')));
+            $query->whereHas('orden', function ($q) use ($oc) {
+                $q->whereRaw("UPPER(COALESCE(numero, '')) LIKE ?", ["%{$oc}%"]);
+            });
+        }
+
+        if ($request->filled('numero_factura')) {
+            $nf = strtoupper(trim((string) $request->input('numero_factura')));
+            $query->whereRaw("UPPER(TRIM(COALESCE(numero_factura, ''))) = ?", [$nf]);
+        }
+
+        if ($request->filled('proveedor')) {
+            $prov = strtoupper(trim((string) $request->input('proveedor')));
+            $query->where(function ($q) use ($prov) {
+                $q->whereRaw("UPPER(COALESCE(rut_proveedor, '')) LIKE ?", ["%{$prov}%"])
+                  ->orWhereRaw("UPPER(COALESCE(razon_social, '')) LIKE ?", ["%{$prov}%"]);
+            });
+        }
+
+        $facturasDevueltas = $query
+            ->orderByDesc('fecha_devolucion')
+            ->orderByDesc('id_pago')
+            ->paginate(15)
+            ->withQueryString();
+
+        $departamentos = $esGlobal
+            ? Departamento::orderBy('detalle')->get()
+            : Departamento::where('id', $deptoId)->get();
+
+        $estadosDisponibles = [
+            PagoFactura::ESTADO_DEVUELTO => PagoFactura::ESTADOS_FINANZAS[PagoFactura::ESTADO_DEVUELTO] ?? 'Devolver antecedentes Depto.',
+        ];
+
+        return view('ordenes.facturas_devueltas', compact(
+            'facturasDevueltas',
+            'departamentos',
+            'estadosDisponibles',
+            'esGlobal'
+        ));
+    }
+
+    /**
+     * Retorna vía AJAX los datos de una factura devuelta específica + saldo disponible de su O/C.
+     */
+    public function obtenerFacturaDevueltaAjax($id_pago)
+    {
+        $this->asegurarTablaPagoFacturas();
+
+        $f = PagoFactura::with(['pac.departamento', 'orden', 'seguimientos.usuario', 'facturasReemplazo'])
+            ->findOrFail($id_pago);
+
+        $user     = auth()->user();
+        $esGlobal = $user->hasAnyRole(['ADMINISTRADOR', 'JEFE FINANZAS', 'OFICINA PROCESOS Y RIESGOS']) || (int) $user->departamento_id === 7;
+        if (!$esGlobal && $f->pac && (int) $f->pac->departamento_id !== (int) $user->departamento_id) {
+            return response()->json(['ok' => false, 'message' => 'No cuenta con permisos para gestionar esta factura.'], 403);
+        }
+
+        if ($f->estado_finanzas !== PagoFactura::ESTADO_DEVUELTO) {
+            return response()->json(['ok' => false, 'message' => 'Esta factura ya no se encuentra en estado Devuelto antecedentes.'], 422);
+        }
+
+        if ($f->facturasReemplazo->isNotEmpty()) {
+            return response()->json(['ok' => false, 'message' => 'Esta factura anulada ya cuenta con una factura de reemplazo registrada.'], 422);
+        }
+
+        $orden = $f->orden;
+        $montoOC = $orden ? (float) str_replace('.', '', (string) $orden->monto) : 0.0;
+        $sumaVigentes = $orden ? $this->sumarFacturasVigentes($orden) : 0.0;
+        $sumaOtrasVigentes = $orden ? $this->sumarFacturasVigentes($orden, (int) $f->id_pago) : 0.0;
+        $diferenciaDisponible = max(0.0, $montoOC - $sumaVigentes);
+
+        $ultimoSegDev = $f->seguimientos
+            ->where('estado_nuevo', PagoFactura::ESTADO_DEVUELTO)
+            ->sortByDesc('id')
+            ->first();
+
+        return response()->json([
+            'ok'      => true,
+            'factura' => [
+                'id_pago'                => $f->id_pago,
+                'id_orden_compra'        => $f->id_orden_compra,
+                'numero_orden_compra'    => $orden?->numero ?? (string) $f->id_orden_compra,
+                'departamento'           => $f->pac?->departamento?->detalle ?? '-',
+                'numero_oficio'          => $f->numero_oficio,
+                'fecha_oficio_ymd'       => $f->fecha_oficio ? Carbon::parse($f->fecha_oficio)->format('Y-m-d') : '',
+                'fecha_oficio_format'    => $f->fecha_oficio ? Carbon::parse($f->fecha_oficio)->format('d-m-Y') : '-',
+                'tipo_documento_id'      => $f->tipo_documento_id,
+                'tipo_documento_nombre'  => $f->tipo_documento_nombre,
+                'rut_proveedor'          => $f->rut_proveedor,
+                'razon_social'           => $f->razon_social,
+                'numero_factura'         => $f->numero_factura,
+                'fecha_factura_ymd'      => $f->fecha_factura ? Carbon::parse($f->fecha_factura)->format('Y-m-d') : '',
+                'fecha_factura_format'   => $f->fecha_factura ? Carbon::parse($f->fecha_factura)->format('d-m-Y') : '-',
+                'monto_raw'              => (float) $f->monto_factura,
+                'monto_format'           => number_format((float) $f->monto_factura, 0, ',', '.'),
+                'factura_anulada'        => (bool) $f->factura_anulada,
+                'estado_finanzas'        => $f->estado_finanzas,
+                'estado_label'           => $f->estado_finanzas_label,
+                'motivo_devolucion'      => $ultimoSegDev?->motivo ?: ($f->motivo_devolucion ?: ''),
+            ],
+            'resumen_oc' => [
+                'monto_oc'              => $montoOC,
+                'suma_vigentes'         => $sumaVigentes,
+                'suma_otras_vigentes'   => $sumaOtrasVigentes,
+                'diferencia_disponible' => $diferenciaDisponible,
+            ],
+        ]);
+    }
+
+    /**
+     * Reemplaza una factura devuelta que tiene Factura Anulada = true sobre la misma fila (Opción 1),
+     * evitando duplicidad de registros en la O/C y conservando el detalle de la factura anulada en seguimiento_facturas.
+     */
+    public function reemplazarFacturaAnuladaAjax(Request $request, $id_pago)
+    {
+        $this->asegurarTablaPagoFacturas();
+
+        $user     = auth()->user();
+        $esGlobal = $user->hasAnyRole(['ADMINISTRADOR', 'JEFE FINANZAS', 'OFICINA PROCESOS Y RIESGOS']) || (int) $user->departamento_id === 7;
+
+        $numeroOficio    = strtoupper(trim((string) $request->input('numero_oficio')));
+        $fechaOficio     = trim((string) $request->input('fecha_oficio'));
+        $tipoDocumentoId = (int) $request->input('tipo_documento_id');
+        $rutProveedor    = PagoFactura::normalizarRutConGuion($request->input('rut_proveedor'));
+        $razonSocial     = strtoupper(trim((string) $request->input('razon_social')));
+        $numeroFactura   = str_replace('.', '', trim((string) $request->input('numero_factura')));
+        $fechaFactura    = trim((string) $request->input('fecha_factura'));
+        $montoFactura    = str_replace(['.', ','], ['', '.'], (string) $request->input('monto_factura'));
+
+        if (
+            $numeroOficio === '' ||
+            $fechaOficio === '' ||
+            !in_array($tipoDocumentoId, [1, 2, 3, 4, 5], true) ||
+            !preg_match('/^[0-9]+-[0-9Kk]$/', $rutProveedor) ||
+            $razonSocial === '' ||
+            $numeroFactura === '' ||
+            $fechaFactura === '' ||
+            !is_numeric($montoFactura) ||
+            (float) $montoFactura <= 0
+        ) {
+            return response()->json([
+                'ok'      => false,
+                'message' => 'Verifique que N° Oficio, Fecha Oficio, Tipo Documento, N° Nueva Factura, Fecha, Monto (> 0), RUT Proveedor y Razón Social estén completos y sean válidos.',
+            ], 422);
+        }
+
+        try {
+            $facturaActualizada = DB::transaction(function () use ($id_pago, $user, $esGlobal, $numeroOficio, $fechaOficio, $tipoDocumentoId, $rutProveedor, $razonSocial, $numeroFactura, $fechaFactura, $montoFactura) {
+                $original = PagoFactura::with('pac')->where('id_pago', $id_pago)->lockForUpdate()->firstOrFail();
+                $orden    = Orden::where('id', $original->id_orden_compra)->lockForUpdate()->firstOrFail();
+
+                if (!$esGlobal && $original->pac && (int) $original->pac->departamento_id !== (int) $user->departamento_id) {
+                    throw new \RuntimeException('No cuenta con permisos para reemplazar esta factura.');
+                }
+
+                if ($original->estado_finanzas !== PagoFactura::ESTADO_DEVUELTO || !(bool) $original->factura_anulada) {
+                    throw new \RuntimeException('Solo se puede emitir factura de reemplazo para facturas devueltas y marcadas como Anuladas.');
+                }
+
+                $montoOC = (float) str_replace('.', '', (string) $orden->monto);
+                $sumaOtrasVigentes = $this->sumarFacturasVigentes($orden, (int) $original->id_pago);
+                $diferenciaDisponible = max(0.0, $montoOC - $sumaOtrasVigentes);
+
+                if ((float) $montoFactura > $diferenciaDisponible) {
+                    throw new \RuntimeException(
+                        'El monto de la nueva factura ($ ' . number_format((float) $montoFactura, 0, ',', '.')
+                        . ') supera la Diferencia Disponible de la Orden de Compra ($ '
+                        . number_format($diferenciaDisponible, 0, ',', '.') . ').'
+                    );
+                }
+
+                $oficioAnterior = $original->numero_oficio;
+                $numAnterior    = $original->numero_factura;
+                $fechaAnterior  = $original->fecha_factura ? Carbon::parse($original->fecha_factura)->format('d-m-Y') : '-';
+                $montoAnterior  = (float) $original->monto_factura;
+                $motivoAnterior = $original->motivo_devolucion;
+                $ahora          = Carbon::now();
+
+                $original->update([
+                    'numero_oficio'          => $numeroOficio,
+                    'fecha_oficio'           => $fechaOficio,
+                    'tipo_documento_id'      => $tipoDocumentoId,
+                    'rut_proveedor'          => $rutProveedor,
+                    'razon_social'           => $razonSocial,
+                    'numero_factura'         => $numeroFactura,
+                    'fecha_factura'          => $fechaFactura,
+                    'monto_factura'          => (float) $montoFactura,
+                    'estado_finanzas'        => PagoFactura::ESTADO_PENDIENTE,
+                    'factura_anulada'        => false,
+                    'motivo_devolucion'      => null,
+                    'fecha_ultima_gestion'   => $ahora,
+                    'usuario_ultima_gestion' => $user->id,
+                ]);
+
+                SeguimientoFactura::create([
+                    'factura_pago_id'  => $original->id_pago,
+                    'orden_id'         => $original->id_orden_compra,
+                    'estado_anterior'  => PagoFactura::ESTADO_DEVUELTO,
+                    'estado_nuevo'     => PagoFactura::ESTADO_PENDIENTE,
+                    'motivo'           => $motivoAnterior,
+                    'observaciones'    => "Reemplazo de factura anulada N° {$numAnterior} (Oficio {$oficioAnterior}, Fecha: {$fechaAnterior}, Monto: $ " . number_format($montoAnterior, 0, ',', '.') . ") por nueva Factura N° {$numeroFactura} (Oficio {$numeroOficio}, $ " . number_format((float) $montoFactura, 0, ',', '.') . ").",
+                    'fecha_movimiento' => $ahora,
+                    'usuario_id'       => $user->id,
+                ]);
+
+                Bitacora::create([
+                    'user_id'     => $user->id,
+                    'modulo'      => 'Facturas Devueltas',
+                    'accion'      => 'REEMPLAZO FACTURA ANULADA',
+                    'descripcion' => "Factura anulada ID #{$original->id_pago} (N° {$numAnterior}, Oficio {$oficioAnterior}, $ " . number_format($montoAnterior, 0, ',', '.') . ") reemplazada sobre el mismo registro por Factura N° {$numeroFactura} (Oficio {$numeroOficio}) por $ " . number_format((float) $montoFactura, 0, ',', '.') . ".",
+                    'ip'          => request()->ip(),
+                    'user_agent'  => request()->userAgent(),
+                ]);
+
+                return $original;
+            });
+        } catch (\RuntimeException $e) {
+            return response()->json(['ok' => false, 'message' => $e->getMessage()], 422);
+        }
+
+        return response()->json([
+            'ok'            => true,
+            'nueva_factura' => [
+                'id_pago'        => $facturaActualizada->id_pago,
+                'numero_factura' => $facturaActualizada->numero_factura,
+            ],
+        ]);
+    }
+
+    /**
+     * Módulo de Consulta y Seguimiento Consolidado de Órdenes de Compra y Facturas.
+     * Regla de presentación: UNA FILA POR FACTURA (sin duplicaciones por relaciones 1:N).
+     */
+    public function consultaSeguimiento(Request $request)
+    {
+        $this->asegurarTablaPagoFacturas();
+
+        $user     = auth()->user();
+        $deptoId  = (int) $user->departamento_id;
+        $esGlobal = $user->hasAnyRole([
+            'ADMINISTRADOR',
+            'JEFE FINANZAS',
+            'REVISOR',
+            'OFICINA DE PARTES',
+            'OFICINA PROCESOS Y RIESGOS',
+            'OFICINA PAGO DE FACTURA',
+            'OFICINA TESORERÍA',
+            'OFICINA TESORERIA',
+        ]) || $deptoId === 7;
+
+        $anioFiltro       = $request->filled('anio') ? (int) $request->input('anio') : null;
+        $deptoFiltro      = $request->filled('departamento_id') ? (int) $request->input('departamento_id') : null;
+        $licitacionFiltro = $request->filled('licitacion') ? strtoupper(trim((string) $request->input('licitacion'))) : null;
+        $ordenFiltro      = $request->filled('orden_compra') ? strtoupper(trim((string) $request->input('orden_compra'))) : null;
+        $especieFiltro    = $request->filled('especie') ? strtoupper(trim((string) $request->input('especie'))) : null;
+        $rutFiltro        = $request->filled('rut_proveedor') ? strtoupper(str_replace('.', '', trim((string) $request->input('rut_proveedor')))) : null;
+        $facturaFiltro    = $request->filled('numero_factura') ? strtoupper(trim((string) $request->input('numero_factura'))) : null;
+        $tipoDocFiltro    = $request->filled('tipo_documento_id') ? (int) $request->input('tipo_documento_id') : null;
+        $estadoFiltro     = $request->filled('estado_finanzas') ? trim((string) $request->input('estado_finanzas')) : null;
+
+        $query = PagoFactura::with([
+            'orden.licitacion',
+            'orden.pac.departamento',
+            'orden.pac.especie',
+            'pac.departamento',
+            'pac.especie',
+            'licitacion',
+            'seguimientos' => function ($q) {
+                $q->orderByDesc('fecha_movimiento')->orderByDesc('id');
+            },
+        ])
+            ->when(!$esGlobal, function ($q) use ($deptoId) {
+                $q->whereHas('pac', function ($pq) use ($deptoId) {
+                    $pq->where('departamento_id', $deptoId);
+                });
+            })
+            ->when($esGlobal && $deptoFiltro, function ($q) use ($deptoFiltro) {
+                $q->whereHas('pac', function ($pq) use ($deptoFiltro) {
+                    $pq->where('departamento_id', $deptoFiltro);
+                });
+            })
+            ->when($anioFiltro, function ($q) use ($anioFiltro) {
+                $q->whereHas('orden', function ($oq) use ($anioFiltro) {
+                    $oq->whereRaw('EXTRACT(YEAR FROM COALESCE(fecha_seguimiento, created_at)) = ?', [$anioFiltro]);
+                });
+            })
+            ->when($licitacionFiltro, function ($q) use ($licitacionFiltro) {
+                $q->where(function ($sub) use ($licitacionFiltro) {
+                    $sub->whereHas('orden.licitacion', function ($lq) use ($licitacionFiltro) {
+                        $lq->whereRaw("UPPER(COALESCE(numero, '')) LIKE ?", ["%{$licitacionFiltro}%"]);
+                    })->orWhereHas('licitacion', function ($lq) use ($licitacionFiltro) {
+                        $lq->whereRaw("UPPER(COALESCE(numero, '')) LIKE ?", ["%{$licitacionFiltro}%"]);
+                    });
+                });
+            })
+            ->when($ordenFiltro, function ($q) use ($ordenFiltro) {
+                $q->whereHas('orden', function ($oq) use ($ordenFiltro) {
+                    $oq->whereRaw("UPPER(COALESCE(numero, '')) LIKE ?", ["%{$ordenFiltro}%"])
+                       ->orWhereRaw('CAST(id AS TEXT) LIKE ?', ["%{$ordenFiltro}%"]);
+                });
+            })
+            ->when($especieFiltro, function ($q) use ($especieFiltro) {
+                $q->whereHas('pac.especie', function ($eq) use ($especieFiltro) {
+                    $eq->whereRaw("UPPER(COALESCE(detalle, '')) LIKE ?", ["%{$especieFiltro}%"]);
+                });
+            })
+            ->when($rutFiltro, function ($q) use ($rutFiltro) {
+                $q->whereRaw("REPLACE(UPPER(COALESCE(rut_proveedor, '')), '.', '') LIKE ?", ["%{$rutFiltro}%"]);
+            })
+            ->when($facturaFiltro, function ($q) use ($facturaFiltro) {
+                $q->whereRaw("UPPER(COALESCE(numero_factura, '')) LIKE ?", ["%{$facturaFiltro}%"]);
+            })
+            ->when($tipoDocFiltro, function ($q) use ($tipoDocFiltro) {
+                $q->where('tipo_documento_id', $tipoDocFiltro);
+            })
+            ->when($estadoFiltro, function ($q) use ($estadoFiltro) {
+                if ($estadoFiltro === PagoFactura::ESTADO_PENDIENTE) {
+                    $q->where(function ($sub) {
+                        $sub->where('estado_finanzas', PagoFactura::ESTADO_PENDIENTE)
+                            ->orWhereNull('estado_finanzas');
+                    });
+                } else {
+                    $q->where('estado_finanzas', $estadoFiltro);
+                }
+            });
+
+        $registros = $query
+            ->orderByDesc('id_pago')
+            ->paginate(20)
+            ->withQueryString();
+
+        $aniosDisponibles = DB::table('ordens')
+            ->selectRaw('DISTINCT CAST(EXTRACT(YEAR FROM COALESCE(fecha_seguimiento, created_at)) AS INTEGER) as anio')
+            ->whereRaw('COALESCE(fecha_seguimiento, created_at) IS NOT NULL')
+            ->orderByDesc('anio')
+            ->pluck('anio');
+        if ($aniosDisponibles->isEmpty()) {
+            $aniosDisponibles = collect([(int) date('Y')]);
+        }
+
+        $departamentos = $esGlobal
+            ? Departamento::orderBy('detalle')->get()
+            : Departamento::where('id', $deptoId)->get();
+
+        $tiposDocumento    = PagoFactura::TIPOS_DOCUMENTO;
+        $estadosDisponibles = PagoFactura::ESTADOS_FINANZAS;
+
+        return view('ordenes.consulta_seguimiento', compact(
+            'registros',
+            'aniosDisponibles',
+            'departamentos',
+            'tiposDocumento',
+            'estadosDisponibles',
+            'esGlobal'
+        ));
     }
 }

@@ -23,6 +23,27 @@ class PagoFactura extends Model
         5 => 'Gastos Comunes',
     ];
 
+    /**
+     * Estados financieros administrados individualmente por factura en Finanzas L.8.
+     */
+    public const ESTADO_PENDIENTE        = 'PENDIENTE DE REVISION';
+    public const ESTADO_REVISADO         = 'REVISADO SIN OBSERVACIONES';
+    public const ESTADO_REVISADO_OBS     = 'REVISADO CON OBSERVACIONES';
+    public const ESTADO_DEVUELTO         = 'DEVUELTO ANTECEDENTES';
+    public const ESTADO_DEVUELTO_RIESGOS = 'DEVUELTO OFICINA RIESGOS';
+    public const ESTADO_PAGO_RECHAZADO   = 'PAGO RECHAZADO';
+    public const ESTADO_PAGADO           = 'PAGADO';
+
+    public const ESTADOS_FINANZAS = [
+        self::ESTADO_PENDIENTE        => 'Pendiente de Revisión',
+        self::ESTADO_REVISADO         => 'Revisado sin observaciones',
+        self::ESTADO_REVISADO_OBS     => 'Revisado con observaciones',
+        self::ESTADO_DEVUELTO         => 'Devolver antecedentes Depto.',
+        self::ESTADO_DEVUELTO_RIESGOS => 'Devolver Of. de Riesgos',
+        self::ESTADO_PAGO_RECHAZADO   => 'Pago Rechazado',
+        self::ESTADO_PAGADO           => 'Pagada',
+    ];
+
     protected $fillable = [
         'id_proyecto',
         'id_licitacion',
@@ -35,13 +56,24 @@ class PagoFactura extends Model
         'numero_factura',
         'fecha_factura',
         'monto_factura',
+        'usuario_registro',
+        'estado_finanzas',
+        'motivo_devolucion',
+        'fecha_devolucion',
+        'fecha_ultima_gestion',
+        'usuario_ultima_gestion',
+        'factura_anulada',
+        'reemplaza_id_pago',
     ];
 
     protected $casts = [
-        'fecha_oficio'      => 'date',
-        'fecha_factura'     => 'date',
-        'tipo_documento_id' => 'integer',
-        'monto_factura'     => 'float',
+        'fecha_oficio'         => 'date',
+        'fecha_factura'        => 'date',
+        'fecha_devolucion'     => 'datetime',
+        'fecha_ultima_gestion' => 'datetime',
+        'tipo_documento_id'    => 'integer',
+        'monto_factura'        => 'float',
+        'factura_anulada'      => 'boolean',
     ];
 
     /**
@@ -50,6 +82,15 @@ class PagoFactura extends Model
     public function getTipoDocumentoNombreAttribute(): string
     {
         return self::TIPOS_DOCUMENTO[$this->tipo_documento_id] ?? 'Desconocido';
+    }
+
+    /**
+     * Obtiene la etiqueta legible del estado en Finanzas.
+     */
+    public function getEstadoFinanzasLabelAttribute(): string
+    {
+        $estado = $this->estado_finanzas ?: self::ESTADO_PENDIENTE;
+        return self::ESTADOS_FINANZAS[$estado] ?? $estado;
     }
 
     /**
@@ -78,5 +119,36 @@ class PagoFactura extends Model
     {
         return $this->belongsTo(Orden::class, 'id_orden_compra');
     }
-}
 
+    public function usuarioRegistro()
+    {
+        return $this->belongsTo(User::class, 'usuario_registro');
+    }
+
+    public function usuarioUltimaGestion()
+    {
+        return $this->belongsTo(User::class, 'usuario_ultima_gestion');
+    }
+
+    public function pagoFinanza()
+    {
+        return $this->hasOne(PagoFinanza::class, 'factura_pago_id', 'id_pago');
+    }
+
+    public function seguimientos()
+    {
+        return $this->hasMany(SeguimientoFactura::class, 'factura_pago_id', 'id_pago')
+            ->orderBy('fecha_movimiento', 'desc')
+            ->orderBy('id', 'desc');
+    }
+
+    public function facturaReemplazada()
+    {
+        return $this->belongsTo(PagoFactura::class, 'reemplaza_id_pago', 'id_pago');
+    }
+
+    public function facturasReemplazo()
+    {
+        return $this->hasMany(PagoFactura::class, 'reemplaza_id_pago', 'id_pago');
+    }
+}

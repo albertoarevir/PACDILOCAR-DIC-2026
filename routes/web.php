@@ -147,6 +147,8 @@ Route::middleware(['auth', 'permission:ELIMINAR LICITACION'])->group(function ()
 //ORDENES DE COMPRA
 Route::middleware(['auth', 'permission:MENU ORDENES DE COMPRA'])->group(function () {
     Route::get('/ordenes', [\App\Http\Controllers\OrdenController::class, 'index'])->name('ordenes.index');
+    Route::get('/ordenes/facturas-devueltas', [\App\Http\Controllers\OrdenController::class, 'facturasDevueltas'])->name('ordenes.facturas_devueltas');
+    Route::get('/ordenes/consulta-seguimiento', [\App\Http\Controllers\OrdenController::class, 'consultaSeguimiento'])->name('ordenes.consulta_seguimiento');
 });
 
 Route::middleware(['auth', 'permission:INGRESAR ORDEN DE COMPRA'])->group(function () {
@@ -155,6 +157,8 @@ Route::middleware(['auth', 'permission:INGRESAR ORDEN DE COMPRA'])->group(functi
 });
 
 Route::middleware(['auth', 'permission:MODIFICAR ORDEN DE COMPRA'])->group(function () {
+    Route::get('/ordenes/facturas-devueltas/{id_pago}', [\App\Http\Controllers\OrdenController::class, 'obtenerFacturaDevueltaAjax'])->name('ordenes.facturas_devueltas.detalle');
+    Route::post('/ordenes/facturas-devueltas/{id_pago}/reemplazar', [\App\Http\Controllers\OrdenController::class, 'reemplazarFacturaAnuladaAjax'])->name('ordenes.facturas_devueltas.reemplazar');
     Route::get('/ordenes/{id}/edit', [\App\Http\Controllers\OrdenController::class, 'edit'])->name('ordenes.edit');
     Route::put('/ordenes/{ordenes}', [\App\Http\Controllers\OrdenController::class, 'update'])->name('ordenes.update');
     Route::post('/ordenes/{id}/pago-factura', [\App\Http\Controllers\OrdenController::class, 'guardarFacturaAjax'])->name('ordenes.guardarFacturaAjax');
@@ -164,6 +168,26 @@ Route::middleware(['auth', 'permission:MODIFICAR ORDEN DE COMPRA'])->group(funct
 
 Route::middleware(['auth', 'permission:ELIMINAR LICITACION'])->group(function () {
     Route::delete('/ordenes/{id}', [\App\Http\Controllers\OrdenController::class, 'destroy'])->name('ordenes.destroy');
+});
+
+// FACTURAS A PAGO (DEPARTAMENTO DE FINANZAS L.8)
+Route::middleware(['auth', 'role_or_permission:ADMINISTRADOR|JEFE FINANZAS|REVISOR|OFICINA DE PARTES|OFICINA PROCESOS Y RIESGOS|OFICINA PAGO DE FACTURA|OFICINA TESORERÍA|OFICINA TESORERIA|MENU FACTURAS A PAGO|GESTIONAR FACTURAS FINANZAS|REGISTRAR PAGO FACTURA'])->group(function () {
+    Route::get('/pago_factura', [\App\Http\Controllers\PagoFacturaController::class, 'index'])->name('pago_factura.index');
+    Route::get('/pago_factura/buscar-rut', [\App\Http\Controllers\PagoFacturaController::class, 'buscarPorRut'])->name('pago_factura.buscar_rut');
+    Route::get('/pago_factura/rut/facturas', [\App\Http\Controllers\PagoFacturaController::class, 'obtenerFacturasPorRut'])->name('pago_factura.rut.facturas');
+    Route::get('/pago_factura/exportar-pdf', [\App\Http\Controllers\PagoFacturaController::class, 'exportacionesPdf'])->name('pago_factura.exportar_pdf');
+    Route::post('/pago_factura/exportar-pdf/guardar', [\App\Http\Controllers\PagoFacturaController::class, 'guardarExportacionPdf'])->name('pago_factura.exportar_pdf.guardar');
+    Route::get('/pago_factura/exportar-pdf/{id}/descargar', [\App\Http\Controllers\PagoFacturaController::class, 'descargarExportacionPdf'])->name('pago_factura.exportar_pdf.descargar');
+    Route::get('/pago_factura/dashboard', [\App\Http\Controllers\DashboardFinanzasController::class, 'index'])->name('pago_factura.dashboard');
+    Route::get('/pago_factura/dashboard/datos', [\App\Http\Controllers\DashboardFinanzasController::class, 'datos'])->name('pago_factura.dashboard.datos');
+    Route::get('/pago_factura/exportar-excel', [\App\Http\Controllers\PagoFacturaController::class, 'exportarExcel'])->name('pago_factura.exportar_excel');
+    Route::get('/pago_factura/oficio/{id_oficio_ref}/facturas', [\App\Http\Controllers\PagoFacturaController::class, 'obtenerFacturasOficio'])->name('pago_factura.oficio.facturas');
+    Route::post('/pago_factura/{id_pago}/revisar', [\App\Http\Controllers\PagoFacturaController::class, 'actualizarEstadoRevision'])->name('pago_factura.revisar');
+    Route::post('/pago_factura/{id_pago}/revisar-observaciones', [\App\Http\Controllers\PagoFacturaController::class, 'revisarConObservaciones'])->name('pago_factura.revisar_observaciones');
+    Route::post('/pago_factura/{id_pago}/devolver', [\App\Http\Controllers\PagoFacturaController::class, 'devolverAntecedentes'])->name('pago_factura.devolver');
+    Route::post('/pago_factura/{id_pago}/devolver-riesgos', [\App\Http\Controllers\PagoFacturaController::class, 'devolverOficinaRiesgos'])->name('pago_factura.devolver_riesgos');
+    Route::post('/pago_factura/pagar-masivo', [\App\Http\Controllers\PagoFacturaController::class, 'registrarPagoMasivo'])->name('pago_factura.pagar_masivo');
+    Route::post('/pago_factura/{id_pago}/pagar', [\App\Http\Controllers\PagoFacturaController::class, 'registrarPago'])->name('pago_factura.pagar');
 });
 
 //PRESUPUESTO

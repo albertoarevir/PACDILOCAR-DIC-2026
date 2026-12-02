@@ -6,11 +6,13 @@ use App\Models\Orden;
 use Illuminate\Http\Request;
 use App\Models\User;
 use App\Models\Pac;
+use App\Models\PagoFactura;
 use App\Models\Modalidad;
 use App\Models\Departamento;
 use App\Models\Presupuesto;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Schema;
 
 class DashboardController extends Controller
 {
@@ -209,6 +211,27 @@ class DashboardController extends Controller
             ? round(($total_comprometido_general / $total_presupuesto_general) * 100, 2)
             : 0;
 
+        // Presupuesto Pagado: suma de facturas vigentes (no anuladas) en estado PAGADO para el ejercicio y departamentos filtrados
+        $total_pagado_general = 0.0;
+        if (Schema::hasTable('pago_facturas')) {
+            $deptoIds = $departamentosLoop->pluck('id')->all();
+            if (!empty($deptoIds)) {
+                $total_pagado_general = (float) DB::table('pago_facturas as pf')
+                    ->join('pacs as p', 'pf.id_proyecto', '=', 'p.id')
+                    ->leftJoin('ordens as o', 'pf.id_orden_compra', '=', 'o.id')
+                    ->leftJoin('estado_compras as ec', 'o.estado_id', '=', 'ec.id')
+                    ->whereIn('p.departamento_id', $deptoIds)
+                    ->where('p.year', (int) $selectedYear)
+                    ->where('pf.estado_finanzas', PagoFactura::ESTADO_PAGADO)
+                    ->where(function ($q) {
+                        $q->where('pf.factura_anulada', false)
+                          ->orWhereNull('pf.factura_anulada');
+                    })
+                    ->whereRaw("COALESCE(LOWER(TRIM(ec.detalle)), '') != 'orden de compra cancelada'")
+                    ->sum('pf.monto_factura');
+            }
+        }
+
         // --- Gráfico de Dona: Estados de Compras ---
         $estadosCompras = Orden::query()
             ->whereYear('fecha_seguimiento', $currentYear)
@@ -356,6 +379,7 @@ class DashboardController extends Controller
         return view('dashboard.index', compact(
             'total_presupuesto_general',
             'total_comprometido_general',
+            'total_pagado_general',
             'total_porcentaje_ejecucion_general',
             'datos_departamentos',
             'chartLabels',

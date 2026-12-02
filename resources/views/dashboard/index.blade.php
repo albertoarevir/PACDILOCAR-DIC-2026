@@ -428,7 +428,9 @@
          SECCIÓN 1 — KPIs GENERALES
     ============================================================ --}}
     @php
-        $pct      = $total_porcentaje_ejecucion_general;
+        $pct      = $total_presupuesto_general > 0
+            ? round(($total_comprometido_general / $total_presupuesto_general) * 100, 2)
+            : 0;
         $saldo    = $total_presupuesto_general - $total_comprometido_general;
         $kpiColor = $pct > 75 ? 'green' : ($pct >= 60 ? 'yellow' : 'red');
         $estadoTexto = $pct > 75 ? 'Ejecución Aceptable' : ($pct >= 60 ? 'Ejecución Media' : 'Baja Ejecución');
@@ -450,7 +452,7 @@
             <div class="kpi-card blue">
                 <div class="kpi-icon"><i class="bi bi-currency-dollar"></i></div>
                 <div>
-                    <p class="kpi-label">Total Presupuesto</p>
+                    <p class="kpi-label">Presupuesto Actualizado</p>
                     <p class="kpi-value">$ {{ number_format($total_presupuesto_general, 0, ',', '.') }}</p>
                     <p class="kpi-meta"><a href="{{ url('/pac') }}" style="color:var(--pri-mid);">Ver detalle →</a></p>
                 </div>
@@ -459,9 +461,18 @@
             <div class="kpi-card green">
                 <div class="kpi-icon"><i class="bi bi-graph-up-arrow"></i></div>
                 <div>
-                    <p class="kpi-label">Total Comprometido</p>
+                    <p class="kpi-label">Presupuesto Devengado</p>
                     <p class="kpi-value">$ {{ number_format($total_comprometido_general, 0, ',', '.') }}</p>
                     <p class="kpi-meta"><a href="{{ url('/pac') }}" style="color:var(--success);">Ver detalle →</a></p>
+                </div>
+            </div>
+
+            <div class="kpi-card green">
+                <div class="kpi-icon"><i class="bi bi-cash-stack"></i></div>
+                <div>
+                    <p class="kpi-label">Presupuesto Pagado</p>
+                    <p class="kpi-value">$ {{ number_format($total_pagado_general ?? 0, 0, ',', '.') }}</p>
+                    <p class="kpi-meta"><a href="{{ route('pago_factura.index') }}" style="color:var(--success);">Ver facturas →</a></p>
                 </div>
             </div>
 
@@ -652,8 +663,8 @@
                     <thead>
                         <tr>
                             <th>Departamento</th>
-                            <th>Presupuesto</th>
-                            <th>Comprometido</th>
+                            <th>Presupuesto Actualizado</th>
+                            <th>Presupuesto Devengado</th>
                             <th>Saldo</th>
                             <th>% Ejecución</th>
                             <th>Estado</th>

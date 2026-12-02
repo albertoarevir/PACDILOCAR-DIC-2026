@@ -56,5 +56,14 @@ class AppServiceProvider extends ServiceProvider
         Blade::directive('cspNonce', function () {
             return "<?php echo 'nonce=\"' . (app()->bound('csp-nonce') ? app('csp-nonce') : '') . '\"'; ?>";
         });
+
+        // Asegurar una sola vez la estructura de tablas, roles y permisos del módulo Facturas a Pago (Finanzas L.8)
+        try {
+            if (!\Illuminate\Support\Facades\Schema::hasTable('pagos_finanzas')) {
+                \App\Http\Controllers\PagoFacturaController::asegurarEstructuraFinanzas();
+            }
+        } catch (\Throwable $e) {
+            // Ignorar si aún no hay conexión a BD en comandos de consola
+        }
     }
 }

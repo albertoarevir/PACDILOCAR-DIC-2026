@@ -351,10 +351,61 @@
                                             <p>Listado de O/C</p>
                                         </a>
                                     </li>
+                                    <li class="nav-item">
+                                        <a href="{{ route('ordenes.facturas_devueltas') }}" class="nav-link active">
+                                            <i class="far fa-circle nav-icon"></i>
+                                            <p>Facturas Devueltas</p>
+                                        </a>
+                                    </li>
+                                    <li class="nav-item">
+                                        <a href="{{ route('ordenes.consulta_seguimiento') }}" class="nav-link active">
+                                            <i class="far fa-circle nav-icon"></i>
+                                            <p>Consulta y Seguimiento de Órdenes de Compra y Facturas</p>
+                                        </a>
+                                    </li>
 
                                 </ul>
                             </li>
                         @endcan
+
+                        @if(auth()->check() && (auth()->user()->hasAnyRole(['ADMINISTRADOR', 'JEFE FINANZAS', 'REVISOR', 'OFICINA DE PARTES', 'OFICINA PROCESOS Y RIESGOS', 'OFICINA PAGO DE FACTURA', 'OFICINA TESORERÍA', 'OFICINA TESORERIA']) || auth()->user()->can('MENU FACTURAS A PAGO') || auth()->user()->can('GESTIONAR FACTURAS FINANZAS') || auth()->user()->can('REGISTRAR PAGO FACTURA')))
+                            {{-- Facturas a Pago --}}
+                            <li class="nav-item" style="font-size: 14px; color:aliceblue; margin-bottom: 0;">
+                                <a href="#" class="nav-link active">
+                                    <i class="nav-icon fas bi bi-receipt-cutoff"></i>
+                                    <p>
+                                        Facturas a Pago
+                                        <i class="right fas fa-angle-left"></i>
+                                    </p>
+                                </a>
+                                <ul class="nav nav-treeview">
+                                    <li class="nav-item">
+                                        <a href="{{ url('pago_factura') }}" class="nav-link active">
+                                            <i class="far fa-circle nav-icon"></i>
+                                            <p>Listado de facturas</p>
+                                        </a>
+                                    </li>
+                                    <li class="nav-item">
+                                        <a href="{{ route('pago_factura.buscar_rut') }}" class="nav-link active">
+                                            <i class="far fa-circle nav-icon"></i>
+                                            <p>Gestión por RUT Proveedor</p>
+                                        </a>
+                                    </li>
+                                    <li class="nav-item">
+                                        <a href="{{ route('pago_factura.exportar_pdf') }}" class="nav-link active">
+                                            <i class="far fa-circle nav-icon"></i>
+                                            <p>Historial Exportaciones PDF</p>
+                                        </a>
+                                    </li>
+                                    <li class="nav-item">
+                                        <a href="{{ route('pago_factura.dashboard') }}" class="nav-link active">
+                                            <i class="far fa-circle nav-icon"></i>
+                                            <p>Dashboard Finanzas</p>
+                                        </a>
+                                    </li>
+                                </ul>
+                            </li>
+                        @endif
 
 
 
@@ -624,7 +675,7 @@
             {{-- Default to the left --}}
             @can('MENU FOOTER')
             <strong style="font-size: 14px; color:rgb(107, 111, 116); margin-bottom: 0;">Diseñado por Suboficial (Sec.)
-                Rivera - Asesoría Técnica - Dirección de Logística &copy; Diciembre - 2025 <a
+                Rivera - Asesoría Técnica - Dirección de Logística &copy; Abril 2026 <a
                     href="{{ url('/admin') }}">"Sistema Registro y Control "Plan Anual de Compras"</a></strong>.
               @endcan      
         </footer>
